@@ -1,0 +1,171 @@
+{
+  "source": "slam_pointbypoint 2011-2024",
+  "tours": {
+    "ATP": {
+      "speed": {
+        "first": [
+          182.7,
+          16.6
+        ],
+        "first_ace": [
+          191.4,
+          14.8
+        ],
+        "second": [
+          150.4,
+          15.1
+        ]
+      },
+      "direction": {
+        "first": {
+          "W": 0.295,
+          "B": 0.3766,
+          "T": 0.3284
+        },
+        "ace": {
+          "W": 0.4194,
+          "B": 0.0203,
+          "T": 0.5603
+        },
+        "second": {
+          "W": 0.1276,
+          "B": 0.6987,
+          "T": 0.1738
+        }
+      },
+      "point_end": {
+        "1_lost": {
+          "WINNER": 0.2749,
+          "FORCED_ERROR": 0.2594,
+          "UNFORCED_ERROR": 0.4657
+        },
+        "1_won": {
+          "WINNER": 0.3125,
+          "FORCED_ERROR": 0.5397,
+          "UNFORCED_ERROR": 0.1478
+        },
+        "2_lost": {
+          "WINNER": 0.2785,
+          "FORCED_ERROR": 0.2718,
+          "UNFORCED_ERROR": 0.4496
+        },
+        "2_won": {
+          "WINNER": 0.2464,
+          "FORCED_ERROR": 0.3767,
+          "UNFORCED_ERROR": 0.3768
+        }
+      },
+      "rally_mean": {
+        "Clay_FORCED_ERROR": 4.14,
+        "Clay_UNFORCED_ERROR": 5.0,
+        "Clay_WINNER": 5.91,
+        "Grass_FORCED_ERROR": 2.55,
+        "Grass_UNFORCED_ERROR": 3.62,
+        "Grass_WINNER": 4.32,
+        "Hard_FORCED_ERROR": 2.9,
+        "Hard_UNFORCED_ERROR": 4.34,
+        "Hard_WINNER": 4.83
+      },
+      "forehand_share": 0.6816,
+      "net_point": {
+        "Clay": 0.1813,
+        "Grass": 0.2634,
+        "Hard": 0.2208
+      },
+      "reference": {
+        "first_in": 0.6127,
+        "ace": 0.0825,
+        "double_fault": 0.0365,
+        "winner": 0.2518,
+        "unforced_error": 0.275,
+        "rally_mean": 3.99,
+        "speed_first_mean": 182.7,
+        "forehand_share": 0.6816,
+        "net_point_rally": 0.2324
+      }
+    },
+    "WTA": {
+      "speed": {
+        "first": [
+          157.8,
+          15.8
+        ],
+        "first_ace": [
+          169.2,
+          15.1
+        ],
+        "second": [
+          133.3,
+          13.3
+        ]
+      },
+      "direction": {
+        "first": {
+          "W": 0.234,
+          "B": 0.4944,
+          "T": 0.2716
+        },
+        "ace": {
+          "W": 0.4263,
+          "B": 0.012,
+          "T": 0.5617
+        },
+        "second": {
+          "W": 0.1187,
+          "B": 0.7383,
+          "T": 0.143
+        }
+      },
+      "point_end": {
+        "1_lost": {
+          "WINNER": 0.2847,
+          "FORCED_ERROR": 0.2542,
+          "UNFORCED_ERROR": 0.4611
+        },
+        "1_won": {
+          "WINNER": 0.3029,
+          "FORCED_ERROR": 0.4818,
+          "UNFORCED_ERROR": 0.2153
+        },
+        "2_lost": {
+          "WINNER": 0.3256,
+          "FORCED_ERROR": 0.2705,
+          "UNFORCED_ERROR": 0.4039
+        },
+        "2_won": {
+          "WINNER": 0.2342,
+          "FORCED_ERROR": 0.3028,
+          "UNFORCED_ERROR": 0.463
+        }
+      },
+      "rally_mean": {
+        "Clay_FORCED_ERROR": 4.26,
+        "Clay_UNFORCED_ERROR": 4.72,
+        "Clay_WINNER": 6.05,
+        "Grass_FORCED_ERROR": 2.79,
+        "Grass_UNFORCED_ERROR": 3.44,
+        "Grass_WINNER": 4.6,
+        "Hard_FORCED_ERROR": 3.0,
+        "Hard_UNFORCED_ERROR": 4.05,
+        "Hard_WINNER": 5.04
+      },
+      "forehand_share": 0.6479,
+      "net_point": {
+        "Clay": 0.1484,
+        "Grass": 0.1874,
+        "Hard": 0.1666
+      },
+      "reference": {
+        "first_in": 0.617,
+        "ace": 0.0424,
+        "double_fault": 0.0486,
+        "winner": 0.2636,
+        "unforced_error": 0.3217,
+        "rally_mean": 4.07,
+        "speed_first_mean": 157.8,
+        "forehand_share": 0.6479,
+        "net_point_rally": 0.1717
+      }
+    }
+  }
+}
