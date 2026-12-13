@@ -288,3 +288,10 @@ gradle-app.setting
 
 # Local notes for Claude Code (not part of the project)
 CLAUDE.md
+
+# Course material (local reference only, not part of the project)
+docs/project.md
+docs/101.md
+docs/106.md
+docs/course-pdf/
+docs/lab-code/
