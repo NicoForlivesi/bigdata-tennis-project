@@ -30,7 +30,7 @@ Normalisation: player ids are prefixed with the tour (`A104925`, `W203281`) beca
 WTA ids collide; `match_id = <tour>-<tourney_id>-<match_num>` with `-2`, `-3`… on duplicates
 (main draw and qualifying share tourney ids); surfaces are capitalised (`Unknown` if missing).
 
-How `points.csv` is generated (`src/main/python/tennis/generate_points.py`):
+How `points.csv` is generated (`src/main/python/tennis/utils/generate_points.py`):
 - **Real**: for every (match, server) the number of serve points, first serves in, points
   won on 1st/2nd serve, aces and double faults are exactly the real ones
   (`verify_points.py` re-aggregates the points and checks it).
@@ -47,16 +47,17 @@ How `points.csv` is generated (`src/main/python/tennis/generate_points.py`):
 
 Regenerate (≈ a few minutes, ~16 GB RAM with 8 workers):
 ```bash
-cd src/main/python/tennis
+cd src/main/python/tennis/utils
 python calibrate_pbp.py      # optional, calibration.json is committed
 python generate_points.py    # -> datasets/big/tennis/
 python verify_points.py      # exactness + integrity + realism report
 python make_sample.py        # -> datasets/sample/ (<= 10 MB)
-python verify_points.py --dir ../../../../datasets/sample
+python verify_points.py --dir ../../../../../datasets/sample
 ```
 
 ## Structure
-- `src/main/python/tennis/` – synthetic points generator, development notebook, charts notebook
+- `src/main/python/tennis/` – development notebook, charts notebook
+- `src/main/python/tennis/utils/` – synthetic points generator, sample builder, verification scripts
 - `src/main/scala/tennis/` – Spark application (job 1 = non-optimized, job 2 = optimized)
 - `history/` – Spark event logs (to be delivered)
 

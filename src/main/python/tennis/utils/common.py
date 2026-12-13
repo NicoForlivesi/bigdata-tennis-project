@@ -12,7 +12,7 @@ import re
 
 import pandas as pd
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", ".."))
 RAW_DIR = os.path.join(ROOT, "datasets", "big", "sackmann")
 OUT_DIR = os.path.join(ROOT, "datasets", "big", "tennis")
 SAMPLE_DIR = os.path.join(ROOT, "datasets", "sample")
