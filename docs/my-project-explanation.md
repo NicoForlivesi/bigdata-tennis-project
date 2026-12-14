@@ -18,6 +18,12 @@ gli stessi CSV, byte per byte.
 Esecuzione su EMR: cluster con 1 master + 2 core `m4.large`. Spark ha usato **un solo executor da 4 core**, quindi gli
 stage con 86 task girano a ondate di 4.
 
+**Un job, due output.** Il job concordato è una sola pipeline: lettura → RDD season → due output. In Spark ogni `save` è
+un'azione, quindi ogni versione lancia 2 job Spark (il job 2 ne aggiunge altri 2: i `collectAsMap` dei broadcast).
+Non sono però due job indipendenti: l'Output 2 riparte dall'RDD season dell'Output 1. Nel job 1 riusa i file di shuffle
+(stage skipped), nel job 2 legge la cache. Nei lab ogni job scriveva un solo output; qui i due output condividono la
+pipeline, ed è questo che rende utile la cache. Anche preso da solo, ogni output ha più di 2 shuffle.
+
 **History:** `history/eventlog_v2_application_1797276657658_0003_1` (job 1) e `..._0004_1` (job 2). Si aprono nel
 History Server locale (http://localhost:18080). Gli screenshot qui sotto vengono da lì: scheda *Jobs* → clic su un job →
 *DAG Visualization*.
