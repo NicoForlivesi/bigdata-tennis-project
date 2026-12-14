@@ -160,3 +160,42 @@ Timeline del job 2: prima i due `collectAsMap`, poi l'Output 1 molto più corto.
 - Il resto arriva da meno stage e meno task (broadcast, join senza shuffle, 8 partizioni) e dalla cache nell'Output 2.
 - Il guadagno è limitato dalla lettura del file, che è uguale per i due job. Inoltre si è usato un solo executor da
   4 core: con più executor la lettura si dividerebbe tra più nodi.
+
+---
+
+## 5. Un solo executor: shuffle senza rete
+
+**Configurazione.** Cluster e `spark-submit` sono quelli di default del lab (`docs/deploying-spark.md`): 1 master + 2 core
+`m4.large`, `--deploy-mode cluster`, nessuna opzione sulle risorse. Nella scheda *Environment* della history si vedono
+i default EMR: `spark.executor.memory = 4269M`, `spark.executor.cores = 4`, `spark.dynamicAllocation.enabled = true`.
+
+**Perché un solo executor.** YARN assegna i container in base alla memoria:
+- in `cluster` mode il driver non gira sul master ma su uno dei due core node (2 GB + overhead ≈ 2,4 GB);
+- un m4.large ha 8 GB, e YARN ne mette a disposizione circa 6 per nodo (default EMR, stima);
+- un executor chiede 4269 MB + 10% di overhead ≈ 4,7 GB. Sul nodo del driver restano ~3,6 GB e non ci sta; sull'altro
+  nodo ne entra uno solo.
+
+Quindi il cluster usa **1 executor da 4 core**. Il secondo core node ospita solo il driver. Nella scheda *Executors*
+compaiono il driver e l'executor `1`, su due host diversi, che si scambiano tra job 1 e job 2.
+
+**Conseguenza: shuffle tutto locale.** Ogni task di uno stage legge i blocchi di shuffle scritti dagli executor dello
+stage precedente: dallo stesso nodo li legge in locale, dagli altri nodi li scarica in rete. Con un solo executor è
+tutto locale. Nelle metriche dei task: shuffle read **locale** 503,4 MB (job 1) e 43,5 MB (job 2), **remoto 0 MB** in
+entrambi. L'unico I/O di rete è la lettura da S3.
+
+**Cosa resta valido.** Partizioni, task, stage, shuffle su disco e DAG non cambiano. Le due versioni sono state eseguite
+nelle stesse condizioni, quindi il 2,6× misura le ottimizzazioni. Il README del lab dice che il cluster si può cambiare
+per il progetto "to increase the computational power if needed": è una questione di potenza di calcolo, non una
+richiesta di verificare il traffico di rete.
+
+**Con più executor su nodi diversi** circa (k−1)/k dei byte di shuffle passerebbero in rete (k = nodi con executor):
+- il job 1 trasferirebbe gran parte dei ~450 MB dei punti, mentre il job 2 ne sposta ~24 MB, e il join co-partizionato
+  e i broadcast non usano la rete;
+- la lettura da S3, comune ai due job, si dividerebbe su più core, quindi gli shuffle peserebbero di più sul totale.
+
+Il 2,6× è quindi una **stima prudente**. Il distacco probabilmente crescerebbe, ma di poco: lo stage 3 del job 1 dura
+256 s senza un byte in rete, quindi il suo costo è soprattutto CPU e disco (serializzare, ordinare, scrivere e rileggere
+52M record), non trasferimento.
+
+**Come avere più executor** (non fatto, formule del lab 104): executor più piccoli, ad esempio `--executor-memory 2g
+--executor-cores 2`, oppure `--deploy-mode client` (driver sul master), oppure un cluster più grande.
