@@ -107,6 +107,7 @@ Il job 2 lancia quattro job Spark:
 | 7 | `sortByKey` → scrittura del CSV | |
 
 Dove si vede ogni ottimizzazione:
+Il job 2 applica tre ottimizzazioni: aggrega prima del join (pre-aggregazione), sostituisce i join con il broadcast, e aggiunge partizioni, join co-partizionato e cache.
 - **Pre-aggregazione (stage 2 → 3):** il `reduceByKey` combina i punti già sul lato map, quindi nello shuffle passano
   722K record (24 MB) invece di 52M (450 MB). È **18,7 volte meno**. Lo stage successivo scende da 256 s a 10 s.
 - **Broadcast:** nel DAG non ci sono stage che leggono `textFile` dei match o dei giocatori per fare un join. Al loro posto
