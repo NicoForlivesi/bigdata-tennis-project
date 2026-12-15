@@ -28,8 +28,9 @@ object Tennis {
   val MIN_GAP = 0.07
   val MIN_Z = 1.64
 
-  // Number of partitions of every shuffle in job 2 (2 x the 4 local cores, as in the notebook)
-  val num_partitions = 8
+  // Number of partitions of every shuffle in job 2 (2 x the 12 executor cores of the
+  // EMR multi-executor cluster: 4 executors x 3 cores; the notebook uses 8 = 2 x the 4 local cores)
+  val num_partitions = 24
 
   /** Gap and z of the two-proportion z-test of the surface profile (same formula as gap_and_z in the notebook)
    *

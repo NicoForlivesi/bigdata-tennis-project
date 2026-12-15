@@ -24,7 +24,8 @@ Non sono però due job indipendenti: l'Output 2 riparte dall'RDD season dell'Out
 (stage skipped), nel job 2 legge la cache. Nei lab ogni job scriveva un solo output; qui i due output condividono la
 pipeline, ed è questo che rende utile la cache. Anche preso da solo, ogni output ha più di 2 shuffle.
 
-**History:** `history/eventlog_v2_application_1797276657658_0003_1` (job 1) e `..._0004_1` (job 2). Si aprono nel
+**History (run 1):** `history/eventlog_v2_run1-1exec_job1_application_1797276657658_0003_1` (job 1) e
+`history/eventlog_v2_run1-1exec_job2_application_1797276657658_0004_1` (job 2); quelle della run 2 sono nella sezione 5. Si aprono nel
 History Server locale (http://localhost:18080). Gli screenshot qui sotto vengono da lì: scheda *Jobs* → clic su un job →
 *DAG Visualization*.
 
@@ -163,39 +164,75 @@ Timeline del job 2: prima i due `collectAsMap`, poi l'Output 1 molto più corto.
 
 ---
 
-## 5. Un solo executor: shuffle senza rete
+## 5. Più executor: shuffle in rete
+
+### Run 1: un solo executor, shuffle senza rete
 
 **Configurazione.** Cluster e `spark-submit` sono quelli di default del lab (`docs/deploying-spark.md`): 1 master + 2 core
 `m4.large`, `--deploy-mode cluster`, nessuna opzione sulle risorse. Nella scheda *Environment* della history si vedono
 i default EMR: `spark.executor.memory = 4269M`, `spark.executor.cores = 4`, `spark.dynamicAllocation.enabled = true`.
 
-**Perché un solo executor.** YARN assegna i container in base alla memoria:
-- in `cluster` mode il driver non gira sul master ma su uno dei due core node (2 GB + overhead ≈ 2,4 GB);
-- un m4.large ha 8 GB, e YARN ne mette a disposizione circa 6 per nodo (default EMR, stima);
-- un executor chiede 4269 MB + 10% di overhead ≈ 4,7 GB. Sul nodo del driver restano ~3,6 GB e non ci sta; sull'altro
-  nodo ne entra uno solo.
+**Perché un solo executor.** In `cluster` mode il driver gira su uno dei due core node (2 GB + overhead ≈ 2,4 GB). Un
+m4.large ha 8 GB, YARN ne offre circa 6, e un executor chiede 4269 MB + 10% di overhead ≈ 4,7 GB: sul nodo del driver
+non ci sta, sull'altro ne entra uno solo. Quindi **1 executor da 4 core**, su un nodo che ha solo 2 vCPU.
 
-Quindi il cluster usa **1 executor da 4 core**. Il secondo core node ospita solo il driver. Nella scheda *Executors*
-compaiono il driver e l'executor `1`, su due host diversi, che si scambiano tra job 1 e job 2.
+**Conseguenza.** Ogni task legge i blocchi di shuffle dello stage precedente: in locale se sono sullo stesso nodo, in
+rete se sono su altri nodi. Con un solo executor è tutto locale: shuffle read remoto **0 MB** in entrambi i job.
 
-**Conseguenza: shuffle tutto locale.** Ogni task di uno stage legge i blocchi di shuffle scritti dagli executor dello
-stage precedente: dallo stesso nodo li legge in locale, dagli altri nodi li scarica in rete. Con un solo executor è
-tutto locale. Nelle metriche dei task: shuffle read **locale** 503,4 MB (job 1) e 43,5 MB (job 2), **remoto 0 MB** in
-entrambi. L'unico I/O di rete è la lettura da S3.
+### Run 2: 4 executor, configurati con le formule del lab 104
 
-**Cosa resta valido.** Partizioni, task, stage, shuffle su disco e DAG non cambiano. Le due versioni sono state eseguite
-nelle stesse condizioni, quindi il 2,6× misura le ottimizzazioni. Il README del lab dice che il cluster si può cambiare
-per il progetto "to increase the computational power if needed": è una questione di potenza di calcolo, non una
-richiesta di verificare il traffico di rete.
+Le formule del lab 104 non si applicano agli m4.large: con 2 core, executor per nodo = ⌊(2 − 1) / 3⌋ = 0. Si è usato
+quindi il nodo dell'"Example 2" delle slide (4 core, 16 GB), cioè `m4.xlarge`. L'esempio usa 9 nodi, ma il Learner Lab
+ha rifiutato 9 core node (il cluster è stato terminato in fase di provisioning), quindi i core node sono **5**.
 
-**Con più executor su nodi diversi** circa (k−1)/k dei byte di shuffle passerebbero in rete (k = nodi con executor):
-- il job 1 trasferirebbe gran parte dei ~450 MB dei punti, mentre il job 2 ne sposta ~24 MB, e il join co-partizionato
-  e i broadcast non usano la rete;
-- la lettura da S3, comune ai due job, si dividerebbe su più core, quindi gli shuffle peserebbero di più sul totale.
+| Parametro | Formula | Valore |
+|---|---|---|
+| `--executor-cores` | 3-5, usando (4 − 1) core per nodo (1 per i daemon) | 3 |
+| executor per nodo | ⌊(4 − 1) / 3⌋ | 1 |
+| `--num-executors` | 5 nodi × 1 − 1 (un posto per l'AM, che in cluster mode contiene il driver) | 4 |
+| `--executor-memory` | 16 × 0,75 × (1 − 0,1) / 1 = 10,8 GB → 10g (11g + overhead supera i 12 GB per container di YARN) | 10g |
+| `--driver-memory` / `--driver-cores` | | 2g / 1 |
+| `spark.dynamicAllocation.enabled` | altrimenti `--num-executors` è solo il valore iniziale | false |
 
-Il 2,6× è quindi una **stima prudente**. Il distacco probabilmente crescerebbe, ma di poco: lo stage 3 del job 1 dura
-256 s senza un byte in rete, quindi il suo costo è soprattutto CPU e disco (serializzare, ordinare, scrivere e rileggere
-52M record), non trasferimento.
+Nel job 2 `num_partitions` passa da 8 a **24** = 2 × 12 core degli executor (stessa regola: 2 task per core). Il codice
+è lo stesso; gli output sono identici, byte per byte, tra job 1 e job 2 e rispetto alla run 1.
 
-**Come avere più executor** (non fatto, formule del lab 104): executor più piccoli, ad esempio `--executor-memory 2g
---executor-cores 2`, oppure `--deploy-mode client` (driver sul master), oppure un cluster più grande.
+**History (run 2):** `history/eventlog_v2_run2-4exec_job1_application_1797332667320_0005_1` (job 1) e
+`history/eventlog_v2_run2-4exec_job2_application_1797332667320_0006_1` (job 2). Nella scheda
+*Executors* ci sono 4 executor da 3 core su 4 host diversi.
+
+| | Job 1, run 1 | Job 1, run 2 | Job 2, run 1 | Job 2, run 2 |
+|---|---|---|---|---|
+| Executor | 1 × 4 core | 4 × 3 core | 1 × 4 core | 4 × 3 core |
+| **Durata dell'applicazione** | 459 s | **84 s** | 173 s | **53 s** |
+| Output 1 (job Spark) | 429 s | 69 s | 141 s | 27 s |
+| Shuffle write | 500,7 MB | 500,7 MB | 44,8 MB | 51,7 MB |
+| Shuffle read **remoto** | 0 MB | **392,6 MB (74%)** | 0 MB | **36,2 MB (69%)** |
+| Fetch wait (somma sui task) | 0,2 s | 3,8 s | 0 s | 1,0 s |
+| Job 1 / job 2 | 2,6× | | | |
+| Job 1 / job 2, run 2 | | 1,6× | | |
+
+**Lo shuffle passa in rete.** Con k = 4 nodi circa (k − 1)/k = 3/4 dei byte di shuffle arrivano da altri nodi: 74% nel
+job 1, 69% nel job 2 (colonna *Remote Bytes Read* nella scheda *Stages*). Il job 2 scrive un po' più di shuffle (51,7
+contro 44,8 MB) perché ha 24 partizioni invece di 8.
+
+**L'overhead della rete è piccolo.** Il *fetch wait time* (tempo in cui i task aspettano i blocchi di shuffle) sale da
+0,2 a 3,8 s nel job 1, ma è sommato su tutti i task. Nello stage del join dei punti (stage 4 della run 2: 454 MB letti,
+341 MB in rete) i task lavorano 394 s, di cui 372 s di CPU e solo 0,6 s di fetch wait. Lo shuffle costa soprattutto
+serializzare, ordinare, scrivere e rileggere 52M record, non trasferirli: m4.xlarge ha una rete veloce rispetto a
+questi volumi.
+
+**Perché la run 2 è così più veloce.** Non solo per i 12 core contro 4. Nella run 1 lo stesso stage del join impiegava
+1.011 s di task con solo 439 s di CPU e 89 s di GC: 4 task contemporanei su un nodo con 2 vCPU, quindi i task aspettavano
+la CPU. Nella run 2 (3 core su 4 vCPU, uno lasciato ai daemon) la CPU è il 94% del tempo dei task e il GC scende a 10 s.
+È l'effetto delle regole del lab 104.
+
+**Il vantaggio del job 2 scende da 2,6× a 1,6×.** Il lavoro in più del job 1 (shuffle e join di 52M record) si divide
+bene su 12 core. Nel job 2 pesa di più la parte fissa: lettura dei 5,7 GB da S3 (~18 s), i due `collectAsMap` sul driver
+(12 s), l'avvio. Più risorse riducono il distacco, ma l'ottimizzazione resta: ~10× meno shuffle, 18,7× meno shuffle dei
+punti, 84 s contro 53 s.
+
+**Limiti del confronto tra run 1 e run 2.** Cambiano insieme tipo di nodo, numero di core ed executor (e, nel job 2, le
+partizioni): la differenza di tempo non misura solo la rete. L'effetto della rete si legge nello shuffle read remoto e
+nel fetch wait. Il confronto tra job 1 e job 2 resta corretto dentro ciascuna run, perché le due versioni girano nelle
+stesse condizioni.
