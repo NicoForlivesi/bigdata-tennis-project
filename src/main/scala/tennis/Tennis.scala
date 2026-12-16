@@ -213,7 +213,8 @@ object Tennis {
     }
     else if (job=="2"){
       // Optimized version: pre-aggregation of the points, broadcast of matches and players,
-      // co-partitioned join, cache of the season RDD, num_partitions on every shuffle
+      // co-partitioned join, cache of the season RDD, num_partitions on every shuffle,
+      // partitioner kept with mapValues (no shuffle before the best-surface reduceByKey)
 
       val bRddMatches = spark.sparkContext.broadcast(rddMatchesKV.collectAsMap())
       val bRddPlayers = spark.sparkContext.broadcast(rddPlayersKV.collectAsMap())
@@ -290,7 +291,7 @@ object Tennis {
       rddCareer.
         map({case ((p, s), (w, n)) => (p, (s, w, n))}).
         join(rddCareerTotal, num_partitions).
-        map({case (p, ((s, w, n), (tw, tn))) => (p, (s, w, n, tw, tn))}).
+        mapValues({case ((s, w, n), (tw, tn)) => (s, w, n, tw, tn)}).
         mapValues({case (s, w, n, tw, tn) => (s, w, n, tw, tn, gapAndZ(w, n, tw, tn))}).
         mapValues({case (s, _, n, tw, tn, (gap, z)) =>
           (if (n >= MIN_MATCHES && tn - n >= MIN_MATCHES && gap >= MIN_GAP && z >= MIN_Z) (z, s) else (0.0, ""),
@@ -310,16 +311,20 @@ object Tennis {
         save(Commons.getDatasetPath(writeMode, path_output_profile))
       // map => (playerId, (surface, w, n))
       // join => (playerId, ((surface, w, n), (W, N))) -> rddCareerTotal is already partitioned with num_partitions
-      // map => (playerId, (surface, w, n, W, N))
+      // mapValues => (playerId, (surface, w, n, W, N)) -> mapValues (not map) keeps the partitioner of the join
       // mapValues => (playerId, (surface, w, n, W, N, (gap, z)))
       // mapValues => (playerId, ((z, surface), enough, W, N))
       // reduceByKey => (playerId, (max (z, surface), number of surfaces with enough matches, W, N))
+      //                -> same partitioner as the join: no shuffle
       // mapValues => (playerId, (N, W, profile))
       // map => (playerId, Option((name, hand, tour)), (N, W, profile)) -> broadcast lookup instead of the join
       // filter => known players (as the join of job 1)
       // map => ((matches, playerId), (playerId, name, hand, tour, matches, wins, win_pct, profile))
       // coalesce => 1 partition; sortByKey(false) => sorted by matches descending (ties by playerId)
       // map => (playerId, name, hand, tour, matches, wins, win_pct, profile)
+
+      // Both outputs are written: release the cached season RDD
+      rddSeasonCached.unpersist()
     }
     else {
       println("Wrong job number")
