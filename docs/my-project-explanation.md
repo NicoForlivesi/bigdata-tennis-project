@@ -16,6 +16,8 @@ gli stessi CSV, byte per byte.
 | Dopo il join del profilo | `map` (perde il partitioner) | `mapValues` (lo mantiene) |
 | Shuffle (sort escluso) | 11 | 7 |
 
+Ogni ottimizzazione è spiegata con il codice dei due job nella sezione 6.
+
 Esecuzione su EMR: cluster con 1 master + 2 core `m4.large`. Spark ha usato **un solo executor da 4 core**, quindi gli
 stage con 86 task girano a ondate di 4.
 
@@ -252,3 +254,258 @@ aveva impiegato 53 s (1,6×).
 partizioni): la differenza di tempo non misura solo la rete. L'effetto della rete si legge nello shuffle read remoto e
 nel fetch wait. Anche dentro ciascuna run job 1 e job 2 sono stati eseguiti in giorni diversi, su cluster diversi con la
 stessa configurazione: shuffle, stage e task si confrontano in modo esatto, i tempi con la variabilità vista sopra.
+
+---
+
+## 6. Le ottimizzazioni, una per una
+
+Per ognuna: il codice dei due job, perché è un'ottimizzazione, la verifica su DAG e tempi, cosa dire all'orale. Il codice è quello del notebook
+(PySpark), abbreviato con `...`; la versione Scala ha le stesse catene. I numeri sono della run 1, salvo dove indicato.
+
+### 6.1 Pre-aggregazione dei punti (la più importante)
+
+```python
+# Job 1: prima il join, poi l'aggregazione
+rddServe = rddPoints.\
+    map(lambda x: (x[0], (x[1], 1, ...))).\
+    join(rddMatchesKV).\
+    map(...).\
+    reduceByKey(lambda x, y: (x[0]+y[0], ...))
+
+# Job 2: prima l'aggregazione per (match, giocatore al servizio), poi il lookup dei match
+rddServe = rddPoints.\
+    map(lambda x: ((x[0], x[1]), (1, ...))).\
+    reduceByKey(lambda x, y: (x[0]+y[0], ...), num_partitions).\
+    map(lambda x: (x[0][1], bRddMatches.value.get(x[0][0]), x[1])).\
+    filter(lambda x: x[1] is not None).\
+    map(lambda x: ((x[0], x[1][0], x[1][1]), x[2])).\
+    reduceByKey(lambda x, y: (x[0]+y[0], ...), num_partitions)
+```
+
+**"Pre" vuol dire prima del join, non "senza shuffle".** Il `reduceByKey` fa comunque lo shuffle, ma in tre passi:
+1. *combine* locale: ogni task somma i punti con la stessa chiave presenti nella **sua** partizione;
+2. shuffle dei soli risultati parziali;
+3. somma finale dei parziali arrivati da partizioni diverse.
+
+```
+Partizione A: (m1, Sinner) → 40 punti ─┐
+                                       ├─ shuffle → (m1, Sinner) → 75 punti     (2 record spostati, non 75)
+Partizione B: (m1, Sinner) → 35 punti ─┘
+```
+
+Nello shuffle passano **722K record (24 MB) invece di 52,27M (450 MB)**. 722K ≈ 361K match × 2 giocatori: quasi un record
+per chiave, perché nel file i punti di un match sono vicini e stanno quasi sempre nella stessa partizione.
+
+**Spark lo fa da solo?** Il combine locale è incluso in `reduceByKey` (la funzione deve essere associativa e commutativa),
+ma non in `groupByKey` né in `join`, che spostano tutti i record. Anche il job 1 usa `reduceByKey`, ma **dopo** il join:
+il combine arriva quando i 52M punti sono già stati spostati. Con gli RDD Spark non anticipa l'aggregazione: lo abbiamo
+fatto noi.
+
+**I `map` prima del secondo `reduceByKey` non sono un errore.** Perdono il partitioner, ma la chiave cambia davvero, da
+(match, giocatore) a (giocatore, anno, superficie): lo shuffle è necessario (confronta con 6.5).
+
+**Verifica (DAG e tempi).**
+
+![DAG: pre-aggregazione](img/explanation/opt1-preaggregation.png)
+
+Nel job 1 gli stage 1 e 2 (match e punti) entrano nel `join` dello stage 3. Nel job 2 lo stage 3 parte da un
+`reduceByKey`: il join non c'è più.
+
+| | Job 1 | Job 2 |
+|---|---|---|
+| Shuffle write dei punti (stage 2) | 449,6 MB, 52,27M record | **24,0 MB, 722K record** |
+| Stage 2 (lettura + scrittura dello shuffle) | 156 s | 73 s |
+| Stage 3 (`join` / `reduceByKey` + lookup) | 256 s | **7 s** |
+| Stage 3, tempo totale dei task | 1.011 s | 27 s |
+| Run 2 (4 executor), stesso passaggio | 35 s (stage 4) | 2,7 s (stage 3) |
+
+Effettiva: vale quasi tutta la differenza tra i due job. I tempi dello stage 3 misurano pre-aggregazione e broadcast dei
+match **insieme**; il calo dello shuffle da 450 a 24 MB è invece merito della sola pre-aggregazione.
+
+> **All'orale:** "La pre-aggregazione non elimina lo shuffle, lo riduce: `reduceByKey` combina prima in locale e trasferisce
+> solo i parziali, 722K record invece di 52 milioni."
+
+### 6.2 Broadcast di match e giocatori
+
+```python
+# Job 1
+    join(rddMatchesKV)
+
+# Job 2
+bRddMatches = sc.broadcast(rddMatches.map(lambda x: (x[0], (x[3], x[4]))).collectAsMap())
+...
+    map(lambda x: (x[0][1], bRddMatches.value.get(x[0][0]), x[1])).\
+    filter(lambda x: x[1] is not None)
+```
+
+**Perché è un'ottimizzazione.** Il join richiede di portare le stesse chiavi nella stessa partizione, quindi uno shuffle.
+Con il broadcast ogni **executor** ha una copia in sola lettura della mappa, e `.value.get(k)` è una lettura in memoria
+dentro un `map`: nessuno shuffle. `map` + `filter` (scarta i match non trovati) equivalgono a un inner join.
+
+**Il costo.** `collectAsMap` porta i dati sul driver, poi gli executor ne scaricano una copia: circa 13 s in tutto. Dopo la
+pre-aggregazione anche un join normale muoverebbe solo 722K record, quindi il guadagno del solo broadcast è probabilmente
+limitato (non è stato misurato separatamente).
+
+**E la soglia di 10 MB della teoria?** `matches.csv` pesa 50 MB, `players.csv` 0,45 MB. I 10 MB sono il default di
+`spark.sql.autoBroadcastJoinThreshold`, con cui **Spark SQL** sceglie da solo il broadcast join (slide 295: "some people
+increase it to GB levels"). Con gli RDD lo decidiamo noi e il limite vero è la memoria di driver ed executor. Dei match
+teniamo solo `match_id → (anno, superficie)`, poche decine di MB contro executor da 4 GB (run 1) e 10 GB (run 2).
+
+**Verifica (DAG e tempi).** Esempio con i giocatori, Output 1:
+
+![DAG: broadcast](img/explanation/opt2-broadcast.png)
+
+Nel job 1 servono uno stage che legge i giocatori (6), uno che prepara l'altro lato (7) e il `join` (8). Nel job 2 tutto sta
+nello stage 6: `reduceByKey` → `map` (lookup) → `filter`.
+
+| | Job 1 | Job 2 |
+|---|---|---|
+| Join con i giocatori | 2 shuffle (uno per output) | **0** |
+| Shuffle write dei match per il join | 4,4 MB (stage 1) | **0** |
+| Output 1, da (giocatore, anno) al `coalesce` | 5,8 s (stage 7 + 8) | 1,0 s (stage 6) |
+| Costo dei `collectAsMap` | – | 12,9 s (match 12,6 + giocatori 0,3) |
+
+Il DAG prova che i join e i loro shuffle spariscono. Sui tempi serve prudenza: il broadcast dei match costa 12,6 s e il suo
+guadagno non è separabile da quello della pre-aggregazione; nei 5,8 s contro 1,0 s contano anche le 86 partizioni contro 8.
+
+> **All'orale:** "I 10 MB sono la soglia automatica di Spark SQL. Noi usiamo gli RDD e facciamo il broadcast a mano: la mappa
+> sta comodamente in memoria ed evitiamo lo shuffle del join."
+
+### 6.3 Join co-partizionato e `num_partitions`
+
+```python
+# Job 1
+rddServe   = ... reduceByKey(f)                    # 86 partizioni, ereditate dai punti
+rddResults = ... reduceByKey(g)                    # 2 partizioni, ereditate dai match
+rddSeason  = rddServe.join(rddResults)             # shuffle
+
+# Job 2
+rddServe   = ... reduceByKey(f, num_partitions)    # 8 partizioni
+rddResults = ... reduceByKey(g, num_partitions)    # 8 partizioni
+rddSeasonCached = rddServe.join(rddResults, num_partitions)...   # nessuno shuffle
+```
+
+**`num_partitions`** è il numero di partizioni in uscita dallo shuffle, cioè di reduce task. Ogni chiave va nella
+partizione `hash(chiave) % n`. Con **stessa chiave e stesso n**, una chiave sta nella partizione con lo stesso numero in
+entrambi gli RDD: sono *co-partizionati* e il join unisce la 3 con la 3, la 4 con la 4, senza spostare dati.
+
+- I due `reduceByKey` fanno comunque il loro shuffle: si evita solo quello **in più** del join (stage 4 del job 1).
+- Conta che i due lati arrivino già con lo stesso partitioner, non il parametro scritto nel `join`.
+- Il guadagno del singolo shuffle è piccolo (82K record). In più si passa da 86 task quasi vuoti a 8 per stage. I task di
+  **lettura** non cambiano: dipendono dagli split del file.
+
+**Verifica (DAG e tempi).**
+
+![DAG: join co-partizionato](img/explanation/opt3-copartitioned-join.png)
+
+Nel job 1 il `reduceByKey` dei risultati è in uno stage a parte (4) e una freccia tra stage, cioè uno shuffle, lo porta al
+`join`. Nel job 2 i due `reduceByKey` e il `join` sono tutti nello stage 5.
+
+| | Job 1 | Job 2 |
+|---|---|---|
+| Shuffle in più per il join | 1,4 MB, 82K record (stage 4) | **0** |
+| Stage del join (stage 5) | 7,2 s, 86 task | **3,1 s, 8 task** |
+| Task totali dell'applicazione | 702 | **136** |
+
+Effettiva, ma piccola: circa 4 s nello stage 5, dovuti soprattutto al minor numero di partizioni.
+
+> **All'orale:** "I due RDD escono da `reduceByKey` con la stessa chiave e lo stesso numero di partizioni, quindi hanno lo
+> stesso partitioner: il join resta nello stesso stage."
+
+### 6.4 Cache dell'RDD season
+
+```python
+# Job 1
+rddSeason = rddServe.join(rddResults).map(...)
+
+# Job 2
+rddSeasonCached = rddServe.join(rddResults, num_partitions).map(...).cache()
+...                                                # Output 1, poi Output 2
+rddSeasonCached.unpersist()
+```
+
+**Perché è un'ottimizzazione.** Spark è *lazy*: un RDD è una ricetta e ogni `write` (azione) la ripercorre. `cache()` da solo
+non calcola nulla; l'Output 1 calcola l'RDD e lo salva in memoria, l'Output 2 lo legge da lì.
+
+**Perché lì.** È l'ultimo passo comune ai due output (dopo, l'Output 2 filtra le superfici) e i dati sono già piccoli: 82K
+record.
+
+**Perché guadagna poco (circa 8 s).** Anche senza cache Spark non rilegge i 5,7 GB: riusa i file di shuffle già scritti
+(stage *skipped*) e rifà solo ciò che segue l'ultimo shuffle. Parte degli 8 s dipende anche dalle 8 partizioni contro 86.
+
+**Con 4 executor funziona allo stesso modo.** I file di shuffle restano sul disco del nodo che li ha scritti, ma il driver sa
+dove sono (*MapOutputTracker*) e i task li leggono in rete se sono altrove. Per la cache, invece, Spark cerca di mandare il
+task dove sono i dati. Se si perde un executor, si ricalcolano solo le parti mancanti (*lineage*).
+
+**Verifica (DAG e tempi).**
+
+![DAG: cache](img/explanation/opt4-cache.png)
+
+In entrambi gli stage precedenti sono grigi (*skipped*). Nel job 2 però c'è il **puntino verde**: Spark disegna ancora
+`reduceByKey` e `join` sopra il puntino, ma non li esegue. Lo provano i 0 byte di shuffle letti.
+
+| Inizio dell'Output 2 | Job 1 (stage 15) | Job 2 (stage 11) |
+|---|---|---|
+| Legge | 24,4 MB di shuffle | **16,7 MB dalla cache**, 0 byte di shuffle |
+| Run 1 (1 executor) | 8,9 s | **0,4 s** |
+| Run 2 (4 executor) | 1,4 s, 18,3 MB in rete (75%) | **0,16 s** |
+
+> **All'orale:** "Season è l'ultimo passo comune ai due output. La cache fa guadagnare pochi secondi, perché Spark salterebbe
+> comunque gli stage pesanti riusando i file di shuffle."
+
+### 6.5 `mapValues` al posto di `map` nel profilo
+
+```python
+# Job 1
+    join(rddCareerTotal).\
+    map(lambda x: (x[0], (x[1][0][0], ...))).\     # stessa chiave, ma perde il partitioner
+    mapValues(...).mapValues(...).\
+    reduceByKey(...)                               # shuffle
+
+# Job 2
+    join(rddCareerTotal, num_partitions).\
+    mapValues(lambda v: (v[0][0], ...)).\          # mantiene il partitioner
+    mapValues(...).mapValues(...).\
+    reduceByKey(..., num_partitions)               # nessuno shuffle
+```
+
+**Perché è un'ottimizzazione.** Dopo il join le righe di un giocatore sono già nella stessa partizione, e il `reduceByKey`
+usa la stessa chiave. Spark però non guarda dentro la funzione: `map` **potrebbe** cambiare la chiave, quindi scarta il
+partitioner e rifà lo shuffle. `mapValues` vede solo il valore, quindi la chiave è garantita. I `mapValues` successivi
+del job 1 non bastano: il partitioner è già perso.
+
+**Regola:** chiave invariata → `mapValues`; chiave che cambia → `map`, e lo shuffle successivo è inevitabile.
+
+**Verifica (DAG e tempi).**
+
+![DAG: mapValues](img/explanation/opt5-mapvalues.png)
+
+Nel job 1 il `reduceByKey` è in un altro stage (20) rispetto al `join` (19). Nel job 2 `join`, `mapValues` e `reduceByKey`
+sono in fila nello stage 14.
+
+| | Job 1 | Job 2 |
+|---|---|---|
+| Shuffle tra `join` e `reduceByKey` | 0,25 MB, 13K record | **0** |
+| Durata | 3,1 s (stage 19 + 20) | **0,6 s** (stage 14) |
+
+Il DAG prova che lo shuffle sparisce. In tempo il guadagno è minimo: nella prima versione del job 2, che aveva ancora la
+`map`, lo stage in più durava circa 0,6 s. Il resto della differenza viene dalle partizioni e dal broadcast dei giocatori.
+Su dati grandi lo stesso errore costerebbe molto.
+
+> **All'orale:** "Con `map` Spark perde il partitioner perché la chiave potrebbe essere cambiata. Con `mapValues` è garantita
+> invariata, quindi il `reduceByKey` per giocatore non rifà lo shuffle."
+
+### 6.6 Riepilogo: le ottimizzazioni sono state effettive?
+
+| Ottimizzazione | Prova nel DAG | Prova nei numeri (run 1) | Peso |
+|---|---|---|---|
+| Pre-aggregazione | nessun `join` nello stage 3 | shuffle 450 → 24 MB; stage 3 256 → 7 s (con il broadcast) | **molto alto** |
+| Broadcast | spariscono i join con match e giocatori | 2 shuffle in meno (giocatori); costa 12,9 s | non isolato |
+| Join co-partizionato + partizioni | `join` nello stesso stage dei `reduceByKey` | 1 shuffle in meno; task 702 → 136 | basso |
+| Cache | puntino verde | 8,9 → 0,4 s, 0 byte di shuffle | basso |
+| `mapValues` | `join` e `reduceByKey` nello stesso stage | 1 shuffle in meno | minimo |
+
+**Shuffle da 11 a 7:** −2 join con i giocatori, −1 join servizio–risultati, −1 `reduceByKey` del profilo. Lo shuffle del join
+punti–match non sparisce: è sostituito da quello, molto più piccolo, della pre-aggregazione.
+
+I byte, i record e gli stage sono confronti esatti; i tempi risentono della variabilità tra cluster (sezione 4).
